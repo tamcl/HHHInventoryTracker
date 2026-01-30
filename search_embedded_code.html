@@ -1,0 +1,344 @@
+<!-- Google Sites > Insert > Embed > Embed code -->
+<div id="item-search" style="font-family: Arial, sans-serif;">
+  <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;">
+    <div style="flex:1;min-width:260px;">
+      <h2 style="margin:0 0 6px 0;">Item Search</h2>
+      <div style="color:#666;font-size:12px;">
+        Search items and see where they are stored (Room → Shelf → Row → Column).
+      </div>
+    </div>
+
+    <div style="min-width:320px;flex:1;">
+      <label style="display:block;font-size:12px;color:#666;margin-bottom:4px;">Search</label>
+      <div style="display:flex;gap:8px;">
+        <input id="q" type="text" placeholder="e.g. glove, bandage..."
+          style="flex:1;padding:10px 12px;border:1px solid #ddd;border-radius:10px;outline:none;" />
+        <button id="go"
+          style="padding:10px 14px;border:1px solid #ddd;border-radius:10px;background:#fff;cursor:pointer;">
+          Search
+        </button>
+      </div>
+
+      <div style="display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap;">
+        <label style="font-size:12px;color:#666;display:flex;gap:6px;align-items:center;">
+          <input id="expectedOnly" type="checkbox" checked />
+          Expected only
+        </label>
+
+        <label style="font-size:12px;color:#666;display:flex;gap:6px;align-items:center;">
+          Min score
+          <input id="minScore" type="number" value="0" min="0" max="100"
+            style="width:72px;padding:6px 8px;border:1px solid #ddd;border-radius:8px;outline:none;" />
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <div id="status" style="margin:12px 0;color:#666;font-size:12px;"></div>
+  <div id="results" style="display:flex;flex-direction:column;gap:10px;"></div>
+</div>
+
+<script>
+  /******************************************************************
+   * ✅ EDIT THESE SETTINGS ONLY
+   ******************************************************************/
+  // Your Apps Script Web App /exec URL (from Deploy > Web app)
+  const WEB_APP_EXEC_URL = "https://script.google.com/macros/s/AKfycbzNDVDzsDz4JxXaI-99bvnp1L9J5o4ohI1U_GH_59mVysG6qpBUF707J7ZVXcBQf57u/exec"; // <-- CHANGE THIS
+
+  // Endpoint + params your Apps Script supports
+  const ENDPOINT_NAME = "search";   // your router: endpoint=search
+  const QUERY_PARAM = "q";          // your router: q=glove
+  const CALLBACK_PARAM = "callback";// JSONP: callback=cb_xxx
+
+  // Optional: tweak behaviour
+  const JSONP_TIMEOUT_MS = 15000;
+  const AUTO_OPEN_SINGLE_ROOM = true;
+  /******************************************************************/
+
+  const qEl = document.getElementById("q");
+  const goEl = document.getElementById("go");
+  const statusEl = document.getElementById("status");
+  const resultsEl = document.getElementById("results");
+  const expectedOnlyEl = document.getElementById("expectedOnly");
+  const minScoreEl = document.getElementById("minScore");
+
+  let lastPayload = null;
+  let lastQuery = "";
+
+  function esc(s) {
+    return String(s ?? "")
+      .replaceAll("&","&amp;")
+      .replaceAll("<","&lt;")
+      .replaceAll(">","&gt;")
+      .replaceAll('"',"&quot;")
+      .replaceAll("'","&#039;");
+  }
+
+  function cleanupOldJsonp() {
+    document.querySelectorAll("script[data-jsonp='1']").forEach(s => s.remove());
+  }
+
+  function jsonp(url, cbName, timeoutMs = JSONP_TIMEOUT_MS) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        try { delete window[cbName]; } catch {}
+        reject(new Error("JSONP timeout"));
+      }, timeoutMs);
+
+      window[cbName] = (data) => {
+        clearTimeout(timer);
+        try { delete window[cbName]; } catch {}
+        resolve(data);
+      };
+
+      const s = document.createElement("script");
+      s.src = url;
+      s.async = true;
+      s.dataset.jsonp = "1";
+      s.onerror = () => {
+        clearTimeout(timer);
+        try { delete window[cbName]; } catch {}
+        reject(new Error("JSONP script load failed"));
+      };
+
+      document.body.appendChild(s);
+    });
+  }
+
+  function groupLocations(locs) {
+    const byRoom = new Map();
+    for (const loc of (locs || [])) {
+      const room = loc.Room || "Unknown room";
+      if (!byRoom.has(room)) byRoom.set(room, []);
+      byRoom.get(room).push(loc);
+    }
+
+    for (const [room, list] of byRoom.entries()) {
+      list.sort((a, b) => {
+        const as = (a.Shelf || "").toString();
+        const bs = (b.Shelf || "").toString();
+        if (as !== bs) return as.localeCompare(bs);
+
+        const ar = parseInt(a.Row ?? "0", 10);
+        const br = parseInt(b.Row ?? "0", 10);
+        if (ar !== br) return ar - br;
+
+        const ac = (a.Column || "").toString();
+        const bc = (b.Column || "").toString();
+        return ac.localeCompare(bc);
+      });
+      byRoom.set(room, list);
+    }
+
+    return byRoom;
+  }
+
+  function render(payload, query) {
+    lastPayload = payload;
+    lastQuery = query;
+
+    resultsEl.innerHTML = "";
+
+    const minScore = Math.max(0, Math.min(100, parseInt(minScoreEl.value || "0", 10)));
+    const expectedOnly = expectedOnlyEl.checked;
+
+    const raw = payload?.results || [];
+    const filtered = raw
+      .filter(it => (it.Score ?? 0) >= minScore)
+      .map(it => {
+        let locs = Array.isArray(it.Locations) ? it.Locations : [];
+        if (expectedOnly) locs = locs.filter(l => l.Expected === true);
+        return { ...it, Locations: locs };
+      })
+      .filter(it => expectedOnly ? (it.Locations?.length ?? 0) > 0 : true);
+
+    statusEl.textContent = `Query "${query}" — showing ${filtered.length} item(s).`;
+
+    if (!filtered.length) {
+      const box = document.createElement("div");
+      box.style.border = "1px solid #eee";
+      box.style.borderRadius = "12px";
+      box.style.padding = "12px";
+      box.style.background = "#fafafa";
+      box.textContent = "No results found (or filtered out). Try another keyword or adjust filters.";
+      resultsEl.appendChild(box);
+      return;
+    }
+
+    for (const item of filtered) {
+      const card = document.createElement("div");
+      card.style.border = "1px solid #e5e5e5";
+      card.style.borderRadius = "14px";
+      card.style.padding = "12px 14px";
+      card.style.background = "#fff";
+      card.style.boxShadow = "0 1px 2px rgba(0,0,0,0.04)";
+
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;">
+          <div>
+            <div style="font-weight:700;line-height:1.3;">${esc(item.ItemName || "(Unnamed item)")}</div>
+            <div style="color:#666;font-size:12px;margin-top:4px;">
+              <span style="border:1px solid #eee;border-radius:999px;padding:2px 8px;margin-right:6px;display:inline-block;">${esc(item.ItemID || "No ID")}</span>
+              <span style="border:1px solid #eee;border-radius:999px;padding:2px 8px;margin-right:6px;display:inline-block;">Score ${esc(item.Score ?? 0)}</span>
+              ${item.Category ? `<span style="border:1px solid #eee;border-radius:999px;padding:2px 8px;display:inline-block;">${esc(item.Category)}</span>` : ""}
+            </div>
+          </div>
+          <div style="font-size:12px;color:#666;">${(item.Locations || []).length} location(s)</div>
+        </div>
+      `;
+
+      const body = document.createElement("div");
+      body.style.marginTop = "10px";
+
+      const locs = Array.isArray(item.Locations) ? item.Locations : [];
+      if (!locs.length) {
+        const note = document.createElement("div");
+        note.style.color = "#666";
+        note.style.fontSize = "12px";
+        note.textContent = expectedOnly ? "No expected locations (filtered)." : "No locations listed.";
+        body.appendChild(note);
+      } else {
+        const grouped = groupLocations(locs);
+        for (const [room, list] of grouped.entries()) {
+          const details = document.createElement("details");
+          details.style.border = "1px solid #eee";
+          details.style.borderRadius = "12px";
+          details.style.padding = "8px 10px";
+          details.style.background = "#fafafa";
+          details.style.marginTop = "8px";
+          details.open = AUTO_OPEN_SINGLE_ROOM && grouped.size === 1;
+
+          const summary = document.createElement("summary");
+          summary.style.cursor = "pointer";
+          summary.style.fontWeight = "700";
+          summary.textContent = `${room} (${list.length})`;
+
+          const grid = document.createElement("div");
+          grid.style.marginTop = "8px";
+          grid.style.display = "grid";
+          grid.style.gridTemplateColumns = "repeat(auto-fit, minmax(260px, 1fr))";
+          grid.style.gap = "8px";
+
+          for (const loc of list) {
+            const pill = document.createElement("div");
+            pill.style.border = "1px solid #eee";
+            pill.style.borderRadius = "12px";
+            pill.style.padding = "10px";
+            pill.style.background = "#fff";
+
+            const title = document.createElement("div");
+            title.style.fontWeight = "700";
+            title.textContent = loc.LocationCode ? `Location ${loc.LocationCode}` : (loc.LocationId || "Location");
+
+            const pos = document.createElement("div");
+            pos.style.color = "#666";
+            pos.style.fontSize = "12px";
+            pos.style.marginTop = "4px";
+            pos.textContent = [
+              loc.Shelf ? `Shelf ${loc.Shelf}` : null,
+              loc.Row ? `Row ${loc.Row}` : null,
+              loc.Column ? `Col ${loc.Column}` : null
+            ].filter(Boolean).join(" · ");
+
+            const meta = document.createElement("div");
+            meta.style.color = "#666";
+            meta.style.fontSize = "12px";
+            meta.style.marginTop = "6px";
+            meta.textContent = [
+              loc.Expected === true ? "Expected" : "Not expected",
+              loc.Notes,
+              loc.AllocationNotes
+            ].filter(Boolean).join(" · ");
+
+            pill.appendChild(title);
+            if (pos.textContent) pill.appendChild(pos);
+            if (meta.textContent) pill.appendChild(meta);
+
+            grid.appendChild(pill);
+          }
+
+          details.appendChild(summary);
+          details.appendChild(grid);
+          body.appendChild(details);
+        }
+      }
+
+      card.appendChild(body);
+      resultsEl.appendChild(card);
+    }
+  }
+
+  function buildSearchUrl(query, cbName) {
+    const base = WEB_APP_EXEC_URL.replace(/\/+$/, "");
+    const url = new URL(base);
+
+    // Use query routing (works even if e.pathInfo is empty)
+    url.searchParams.set("endpoint", ENDPOINT_NAME);
+    url.searchParams.set(QUERY_PARAM, query);
+    url.searchParams.set(CALLBACK_PARAM, cbName);
+
+    return url.toString();
+  }
+
+  async function runSearch() {
+    const q = (qEl.value || "").trim();
+    if (!q) {
+      statusEl.textContent = "Type something to search (e.g. glove).";
+      resultsEl.innerHTML = "";
+      return;
+    }
+
+    cleanupOldJsonp();
+    statusEl.textContent = "Searching…";
+    resultsEl.innerHTML = "";
+    goEl.disabled = true;
+    goEl.textContent = "Searching…";
+
+    const cbName = "cb_" + Math.random().toString(36).slice(2);
+    const url = buildSearchUrl(q, cbName);
+
+    try {
+      const data = await jsonp(url, cbName);
+
+      if (data && data.error) {
+        statusEl.textContent = `Error: ${data.error}`;
+        const box = document.createElement("div");
+        box.style.border = "1px solid #f5c6cb";
+        box.style.background = "#f8d7da";
+        box.style.borderRadius = "12px";
+        box.style.padding = "12px";
+        box.style.color = "#721c24";
+        box.textContent = data.message || JSON.stringify(data);
+        resultsEl.appendChild(box);
+        return;
+      }
+
+      render(data, q);
+
+    } catch (e) {
+      statusEl.textContent = `Error: ${e && e.message ? e.message : e}`;
+      const box = document.createElement("div");
+      box.style.border = "1px solid #f5c6cb";
+      box.style.background = "#f8d7da";
+      box.style.borderRadius = "12px";
+      box.style.padding = "12px";
+      box.style.color = "#721c24";
+      box.textContent =
+        "Could not load results. If your web app is restricted to your organisation, make sure you're logged into the same Google account in this browser.";
+      resultsEl.appendChild(box);
+    } finally {
+      goEl.disabled = false;
+      goEl.textContent = "Search";
+    }
+  }
+
+  // UI bindings
+  qEl.addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(); });
+  goEl.addEventListener("click", runSearch);
+
+  // Re-filter locally without re-calling API
+  expectedOnlyEl.addEventListener("change", () => { if (lastPayload) render(lastPayload, lastQuery); });
+  minScoreEl.addEventListener("input", () => { if (lastPayload) render(lastPayload, lastQuery); });
+
+  statusEl.textContent = "Ready. Search for an item above.";
+</script>
