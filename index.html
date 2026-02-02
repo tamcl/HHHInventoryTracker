@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Inventory Search</title>
+  <title>Inventory Item Search</title>
 
   <style>
     html, body {
@@ -14,115 +14,165 @@
       background: #fafafa;
     }
 
-    #auth-blocker {
-      position: fixed;
-      inset: 0;
-      background: #fafafa;
+    #app {
+      min-height: 100vh;
+      box-sizing: border-box;
+      padding: 16px;
+      overflow: auto;
+    }
+
+    h1 {
+      margin: 0 0 8px 0;
+    }
+
+    .sub {
+      color: #666;
+      font-size: 13px;
+      margin-bottom: 16px;
+    }
+
+    .search-row {
       display: flex;
-      align-items: center;
-      justify-content: center;
-      z-index: 9999;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
     }
 
-    .auth-card {
-      max-width: 420px;
-      background: #fff;
-      border: 1px solid #e0e0e0;
-      border-radius: 14px;
-      padding: 20px 24px;
-      box-shadow: 0 4px 12px rgba(0,0,0,0.08);
-      text-align: center;
-    }
-
-    .auth-card h2 {
-      margin-top: 0;
-    }
-
-    .auth-card p {
-      color: #555;
+    input[type="text"] {
+      flex: 1;
+      min-width: 260px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid #ddd;
       font-size: 14px;
-      line-height: 1.5;
     }
 
-    .auth-card a {
-      display: inline-block;
-      margin-top: 12px;
+    button {
       padding: 10px 14px;
       border-radius: 10px;
       border: 1px solid #ddd;
-      text-decoration: none;
-      color: #000;
       background: #fff;
+      cursor: pointer;
       font-weight: 600;
     }
 
-    #app {
-      height: 100vh;
-      overflow: auto;
-      padding: 12px;
-      display: none; /* unlocked after auth */
+    #status {
+      font-size: 13px;
+      color: #666;
+      margin: 10px 0;
+    }
+
+    .card {
+      background: #fff;
+      border: 1px solid #e5e5e5;
+      border-radius: 14px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+
+    .item-title {
+      font-weight: 700;
+      line-height: 1.3;
+    }
+
+    .meta {
+      font-size: 12px;
+      color: #666;
+      margin-top: 4px;
+    }
+
+    details {
+      margin-top: 8px;
+      border: 1px solid #eee;
+      border-radius: 12px;
+      padding: 8px 10px;
+      background: #fafafa;
+    }
+
+    summary {
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .loc-grid {
+      margin-top: 8px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 8px;
+    }
+
+    .loc {
+      border: 1px solid #eee;
+      border-radius: 10px;
+      padding: 8px;
+      background: #fff;
+      font-size: 13px;
     }
   </style>
 </head>
+
 <body>
-
-<!-- 🔒 Authentication Gate -->
-<div id="auth-blocker">
-  <div class="auth-card">
-    <h2>Sign in required</h2>
-    <p>
-      This inventory system is restricted to authorised staff.
-      Please sign in with your organisation Google account.
-    </p>
-    <a href="https://accounts.google.com/" target="_blank">
-      Sign in to Google
-    </a>
-    <p style="margin-top:12px;font-size:12px;color:#777;">
-      Once signed in, refresh this page.
-    </p>
-  </div>
-</div>
-
-<!-- ✅ Main App -->
 <div id="app">
-  <!-- YOUR EXISTING SEARCH / DASHBOARD UI GOES HERE -->
-  <h2>Inventory Search</h2>
-  <p style="color:#666;font-size:13px;">
-    You are authenticated. Data loading…
-  </p>
+  <h1>Inventory Search</h1>
+  <div class="sub">
+    Search items and see where they are stored (Room → Shelf → Row → Column)
+  </div>
+
+  <div class="search-row">
+    <input id="q" type="text" placeholder="e.g. glove, bandage, syringe" />
+    <button id="searchBtn">Search</button>
+  </div>
+
+  <div id="status">Ready.</div>
+  <div id="results"></div>
 </div>
 
 <script>
 /******************************************************************
- * 🔧 CONFIG — EDIT ONLY THIS
+ * 🔧 CONFIG — EDIT THIS
  ******************************************************************/
 const WEB_APP_EXEC_URL =
-  "https://script.google.com/macros/s/AKfycbzNDVDzsDz4JxXaI-99bvnp1L9J5o4ohI1U_GH_59mVysG6qpBUF707J7ZVXcBQf57u/exec"; // your Apps Script URL
+  "https://script.google.com/macros/s/AKfycbzNDVDzsDz4JxXaI-99bvnp1L9J5o4ohI1U_GH_59mVysG6qpBUF707J7ZVXcBQf57u/exec"; // <-- CHANGE
 /******************************************************************/
 
-const authBlocker = document.getElementById("auth-blocker");
-const app = document.getElementById("app");
+const qEl = document.getElementById("q");
+const searchBtn = document.getElementById("searchBtn");
+const statusEl = document.getElementById("status");
+const resultsEl = document.getElementById("results");
 
-/**
- * JSONP helper (auth-safe)
- */
-function jsonp(url, cbName, timeoutMs = 10000) {
+/* ---------- helpers ---------- */
+function esc(s) {
+  return String(s ?? "")
+    .replaceAll("&","&amp;")
+    .replaceAll("<","&lt;")
+    .replaceAll(">","&gt;")
+    .replaceAll('"',"&quot;")
+    .replaceAll("'","&#039;");
+}
+
+function cleanupJsonp() {
+  document.querySelectorAll("script[data-jsonp]").forEach(s => s.remove());
+}
+
+function jsonp(url, cbName, timeout = 12000) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    const t = setTimeout(() => {
       delete window[cbName];
       reject(new Error("timeout"));
-    }, timeoutMs);
+    }, timeout);
 
     window[cbName] = data => {
-      clearTimeout(timer);
+      clearTimeout(t);
       delete window[cbName];
       resolve(data);
     };
 
     const s = document.createElement("script");
     s.src = url;
+    s.async = true;
+    s.dataset.jsonp = "1";
     s.onerror = () => {
-      clearTimeout(timer);
+      clearTimeout(t);
       delete window[cbName];
       reject(new Error("load failed"));
     };
@@ -131,36 +181,90 @@ function jsonp(url, cbName, timeoutMs = 10000) {
   });
 }
 
-/**
- * Auth probe — relies on Apps Script access control
- */
-async function checkAuth() {
-  const cb = "cb_auth_" + Math.random().toString(36).slice(2);
-  const url = new URL(WEB_APP_EXEC_URL);
-  url.searchParams.set("endpoint", "search");
-  url.searchParams.set("q", "__auth_probe__");
-  url.searchParams.set("callback", cb);
+/* ---------- render ---------- */
+function groupByRoom(locs) {
+  const m = new Map();
+  for (const l of locs || []) {
+    const r = l.Room || "Unknown room";
+    if (!m.has(r)) m.set(r, []);
+    m.get(r).push(l);
+  }
+  return m;
+}
 
-  try {
-    await jsonp(url.toString(), cb);
-    unlock();
-  } catch {
-    lock();
+function renderResults(payload, query) {
+  resultsEl.innerHTML = "";
+
+  const items = payload?.results || [];
+  statusEl.textContent = `Query "${query}" — ${items.length} result(s)`;
+
+  if (!items.length) {
+    resultsEl.textContent = "No results found.";
+    return;
+  }
+
+  for (const item of items) {
+    const card = document.createElement("div");
+    card.className = "card";
+
+    card.innerHTML = `
+      <div class="item-title">${esc(item.ItemName)}</div>
+      <div class="meta">
+        ${esc(item.ItemID)} · Score ${item.Score}
+      </div>
+    `;
+
+    const grouped = groupByRoom(item.Locations || []);
+    for (const [room, list] of grouped.entries()) {
+      const d = document.createElement("details");
+      d.innerHTML = `<summary>${room} (${list.length})</summary>`;
+
+      const grid = document.createElement("div");
+      grid.className = "loc-grid";
+
+      for (const loc of list) {
+        const box = document.createElement("div");
+        box.className = "loc";
+        box.textContent =
+          `Location ${loc.LocationCode} — Shelf ${loc.Shelf}, Row ${loc.Row}` +
+          (loc.Column ? `, Col ${loc.Column}` : "");
+        grid.appendChild(box);
+      }
+
+      d.appendChild(grid);
+      card.appendChild(d);
+    }
+
+    resultsEl.appendChild(card);
   }
 }
 
-function unlock() {
-  authBlocker.style.display = "none";
-  app.style.display = "block";
+/* ---------- search ---------- */
+async function runSearch() {
+  const q = qEl.value.trim();
+  if (!q) return;
+
+  cleanupJsonp();
+  statusEl.textContent = "Searching…";
+  resultsEl.innerHTML = "";
+
+  const cb = "cb_" + Math.random().toString(36).slice(2);
+  const url = new URL(WEB_APP_EXEC_URL);
+  url.searchParams.set("endpoint", "search");
+  url.searchParams.set("q", q);
+  url.searchParams.set("callback", cb);
+
+  try {
+    const data = await jsonp(url.toString(), cb);
+    renderResults(data, q);
+  } catch (e) {
+    statusEl.textContent = "Error loading results.";
+    resultsEl.textContent = String(e);
+  }
 }
 
-function lock() {
-  authBlocker.style.display = "flex";
-  app.style.display = "none";
-}
-
-checkAuth();
+searchBtn.addEventListener("click", runSearch);
+qEl.addEventListener("keydown", e => e.key === "Enter" && runSearch());
 </script>
-
 </body>
 </html>
