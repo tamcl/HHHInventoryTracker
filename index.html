@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Inventory Search</title>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      background: #fafafa;
+    }
+
+    #auth-blocker {
+      position: fixed;
+      inset: 0;
+      background: #fafafa;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 9999;
+    }
+
+    .auth-card {
+      max-width: 420px;
+      background: #fff;
+      border: 1px solid #e0e0e0;
+      border-radius: 14px;
+      padding: 20px 24px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+      text-align: center;
+    }
+
+    .auth-card h2 {
+      margin-top: 0;
+    }
+
+    .auth-card p {
+      color: #555;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .auth-card a {
+      display: inline-block;
+      margin-top: 12px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid #ddd;
+      text-decoration: none;
+      color: #000;
+      background: #fff;
+      font-weight: 600;
+    }
+
+    #app {
+      height: 100vh;
+      overflow: auto;
+      padding: 12px;
+      display: none; /* unlocked after auth */
+    }
+  </style>
+</head>
+<body>
+
+<!-- 🔒 Authentication Gate -->
+<div id="auth-blocker">
+  <div class="auth-card">
+    <h2>Sign in required</h2>
+    <p>
+      This inventory system is restricted to authorised staff.
+      Please sign in with your organisation Google account.
+    </p>
+    <a href="https://accounts.google.com/" target="_blank">
+      Sign in to Google
+    </a>
+    <p style="margin-top:12px;font-size:12px;color:#777;">
+      Once signed in, refresh this page.
+    </p>
+  </div>
+</div>
+
+<!-- ✅ Main App -->
+<div id="app">
+  <!-- YOUR EXISTING SEARCH / DASHBOARD UI GOES HERE -->
+  <h2>Inventory Search</h2>
+  <p style="color:#666;font-size:13px;">
+    You are authenticated. Data loading…
+  </p>
+</div>
+
+<script>
+/******************************************************************
+ * 🔧 CONFIG — EDIT ONLY THIS
+ ******************************************************************/
+const WEB_APP_EXEC_URL =
+  "https://script.google.com/macros/s/AKfycbzNDVDzsDz4JxXaI-99bvnp1L9J5o4ohI1U_GH_59mVysG6qpBUF707J7ZVXcBQf57u/exec"; // your Apps Script URL
+/******************************************************************/
+
+const authBlocker = document.getElementById("auth-blocker");
+const app = document.getElementById("app");
+
+/**
+ * JSONP helper (auth-safe)
+ */
+function jsonp(url, cbName, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      delete window[cbName];
+      reject(new Error("timeout"));
+    }, timeoutMs);
+
+    window[cbName] = data => {
+      clearTimeout(timer);
+      delete window[cbName];
+      resolve(data);
+    };
+
+    const s = document.createElement("script");
+    s.src = url;
+    s.onerror = () => {
+      clearTimeout(timer);
+      delete window[cbName];
+      reject(new Error("load failed"));
+    };
+
+    document.body.appendChild(s);
+  });
+}
+
+/**
+ * Auth probe — relies on Apps Script access control
+ */
+async function checkAuth() {
+  const cb = "cb_auth_" + Math.random().toString(36).slice(2);
+  const url = new URL(WEB_APP_EXEC_URL);
+  url.searchParams.set("endpoint", "search");
+  url.searchParams.set("q", "__auth_probe__");
+  url.searchParams.set("callback", cb);
+
+  try {
+    await jsonp(url.toString(), cb);
+    unlock();
+  } catch {
+    lock();
+  }
+}
+
+function unlock() {
+  authBlocker.style.display = "none";
+  app.style.display = "block";
+}
+
+function lock() {
+  authBlocker.style.display = "flex";
+  app.style.display = "none";
+}
+
+checkAuth();
+</script>
+
+</body>
+</html>
